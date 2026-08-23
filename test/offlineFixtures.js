@@ -102,6 +102,25 @@ export async function readFixture(url, options) {
 }
 
 /**
+ * Immowelt's listings come from its search BFF, which can only be reached from inside a browser
+ * that holds a DataDome cookie. Offline mode therefore replaces the whole transport module rather
+ * than a `fetch` or the extractor, and serves the two fixtures it would have produced.
+ *
+ * @returns {Promise<{classifieds: any[], detailHtml: string|null}>} the recorded BFF responses
+ */
+export async function readImmoweltFixtures() {
+  const [rawClassifieds, detailHtml] = await Promise.all([
+    tryReadFile(path.join(FIXTURES_DIR, 'immowelt_classifieds.json')),
+    tryReadFile(path.join(FIXTURES_DIR, 'immowelt_detail.html')),
+  ]);
+
+  return {
+    classifieds: rawClassifieds ? JSON.parse(rawClassifieds) : [],
+    detailHtml,
+  };
+}
+
+/**
  * Returns a fetch replacement that intercepts immoscout mobile API calls and
  * serves pre-downloaded JSON fixtures. Throws for any other URL to prevent
  * accidental live network traffic in offline mode.
@@ -110,9 +129,39 @@ export function buildFetchMock() {
   let listData = null;
   let detailData = null;
   let deutscheWohnenListData = null;
+  let willhabenHtml = null;
+  let flatfoxPins = null;
+  let flatfoxListings = null;
 
   return async (url) => {
     const urlStr = String(url);
+
+    // willhaben reads its results out of the page's __NEXT_DATA__, so this is the one fixture
+    // served as text rather than json.
+    if (urlStr.includes('willhaben.at/iad/')) {
+      if (willhabenHtml == null) {
+        willhabenHtml = (await tryReadFile(path.join(FIXTURES_DIR, 'willhaben.html'))) ?? '';
+      }
+      return { ok: true, status: 200, text: () => Promise.resolve(willhabenHtml) };
+    }
+
+    // Flatfox answers a search in two calls - the pins, then the listings those keys belong to -
+    // and both have to be served for the provider to get through its own flow.
+    if (urlStr.includes('flatfox.ch/api/v1/pin/')) {
+      if (flatfoxPins == null) {
+        const raw = await tryReadFile(path.join(FIXTURES_DIR, 'flatfox_pins.json'));
+        flatfoxPins = raw ? JSON.parse(raw) : [];
+      }
+      return { ok: true, status: 200, json: () => Promise.resolve(flatfoxPins) };
+    }
+
+    if (urlStr.includes('flatfox.ch/api/v1/public-listing/')) {
+      if (flatfoxListings == null) {
+        const raw = await tryReadFile(path.join(FIXTURES_DIR, 'flatfox_listings.json'));
+        flatfoxListings = raw ? JSON.parse(raw) : { results: [] };
+      }
+      return { ok: true, status: 200, json: () => Promise.resolve(flatfoxListings) };
+    }
 
     if (urlStr.includes('api.mobile.immobilienscout24.de/search/list')) {
       if (!listData) {
